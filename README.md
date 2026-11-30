@@ -182,6 +182,69 @@ Anubis' own Prometheus counters are not exposed by Caddy's metrics endpoint. Anu
 - Do not use `store: bbolt` in the policy file. Anubis never closes the database, so the next `caddy reload` waits for its file lock forever.
 - Anubis' in-memory store leaves one goroutine behind per Anubis server on every config load, until Caddy restarts. The module builds a server only where one is used: one per `init_anubis`, and one per `anubis` handler that works without it.
 
+### Custom images and CSS
+
+The challenge page shows Anubis' mascot and uses Anubis' own stylesheet. Both are MIT licensed like the rest of Anubis, so
+replacing them is allowed. Upstream's paid BotStopper offers the same through its `OVERLAY_FOLDER` setting; with this module,
+Caddy can do it with a `rewrite`.
+
+The page loads these files:
+
+| Path under `/.within.website/` | What it is |
+|---|---|
+| `x/cmd/anubis/static/img/pensive.webp` | Shown while the browser works on the challenge |
+| `x/cmd/anubis/static/img/happy.webp` | Shown when the challenge is solved, just before the redirect |
+| `x/cmd/anubis/static/img/reject.webp` | Shown on the error and deny pages |
+| `x/xess/xess.css` (`xess.min.css` in release builds) | The page's stylesheet |
+
+The page links each with a cache-buster query (`?cacheBuster=<version>`, `?cachebuster=<version>` for the CSS). Your files
+can have any format; the browser goes by the `Content-Type` that Caddy sends, not by the file name.
+
+`xess.css` sets these variables on `:root`, with a light variant under `@media (prefers-color-scheme: light)`:
+`--body-sans-font`, `--body-preformatted-font`, `--body-title-font`, `--background`, `--text`, `--text-selection`,
+`--preformatted-background`, `--link-foreground`, `--link-background`, `--blockquote-border-left`, `--progress-bar-outline`
+and `--progress-bar-fill`. It also loads its fonts (Geist, Podkova, Iosevka Curly) with `@font-face` from `./static/`.
+A replacement keeps the same selectors (`main`, `body`, `.centered-div`, `#status`, `#progress`, `.bar-inner`, `pre`, `a`,
+`h1`–`h5`, `blockquote`, `footer`). The page also has an inline `<style>` after the stylesheet link that sets the progress
+bar to `#b16286` on `#progress` (`outline`) and `.bar-inner` (`background-color`), so a replacement needs `!important` on
+those two. Fonts must come from the same site or the page's CSP may block them: serve them next to the stylesheet.
+
+A `handle` block for these paths does not work: `init_anubis` answers every request under `/.within.website/` itself,
+before any `handle` runs. `rewrite` runs earlier in Caddy's directive order, so rewrite the paths to one outside
+`/.within.website/` and serve that:
+
+```caddy
+(anubis_custom) {
+	@anubis_img path_regexp anubis_img ^/\.within\.website/x/cmd/anubis/static/img/(happy|pensive|reject)\.webp$
+	rewrite @anubis_img /.anubis-custom/img/{re.anubis_img.1}.svg
+	@anubis_css path /.within.website/x/xess/xess.css /.within.website/x/xess/xess.min.css
+	rewrite @anubis_css /.anubis-custom/anubis.css
+	handle_path /.anubis-custom/* {
+		root * /etc/caddy/anubis-custom
+		header Cache-Control "public, max-age=3600"
+		file_server
+	}
+}
+
+example.com {
+	init_anubis
+	import anubis_custom
+	handle {
+		anubis
+		reverse_proxy localhost:8080
+	}
+}
+```
+
+With this, `/etc/caddy/anubis-custom/` holds `anubis.css`, the fonts it references with relative URLs (for example
+`./fonts/…`), and `img/happy.svg`, `img/pensive.svg`, `img/reject.svg`. Check the result with a fresh query string, which
+skips any cache: `curl -sI "https://example.com/.within.website/x/cmd/anubis/static/img/happy.webp?v=$RANDOM"` must show your
+file's `Content-Type`.
+
+Caching: Anubis serves its files with `Cache-Control: max-age=14400`, and the cache-buster only changes with the Anubis
+version. Browsers (and a CDN in front of the site) that fetched the original files keep them for up to 4 hours after you
+switch, unless the CDN's cache is purged.
+
 ### Limitations
 
 - With Open Graph passthrough, Anubis requests the page from `opengraph_target` with the visitor's `Host` header while it builds the challenge page.
